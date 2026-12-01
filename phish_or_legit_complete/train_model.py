@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 
 import joblib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -23,10 +24,19 @@ from sklearn.metrics import (
 from data_utils import load_dataset
 
 
+# ==================================================
+# CONFIGURATION DES CHEMINS
+# ==================================================
+
 ROOT = Path(__file__).resolve().parent
+
 ART = ROOT / "artifacts"
 ART.mkdir(parents=True, exist_ok=True)
 
+
+# ==================================================
+# 1. CALCUL DES METRIQUES
+# ==================================================
 
 def calculate_metrics(y_true, probabilities, threshold=0.5):
     """Calcule les métriques pour un seuil donné."""
@@ -46,6 +56,7 @@ def calculate_metrics(y_true, probabilities, threshold=0.5):
                 zero_division=0
             )
         ),
+
         "recall": float(
             recall_score(
                 y_true,
@@ -53,6 +64,7 @@ def calculate_metrics(y_true, probabilities, threshold=0.5):
                 zero_division=0
             )
         ),
+
         "f1": float(
             f1_score(
                 y_true,
@@ -60,22 +72,28 @@ def calculate_metrics(y_true, probabilities, threshold=0.5):
                 zero_division=0
             )
         ),
+
         "brier": float(
             brier_score_loss(
                 y_true,
                 probabilities
             )
         ),
+
         "threshold": float(threshold),
     }
 
 
+# ==================================================
+# 2. SELECTION AUTOMATIQUE DU SEUIL
+# ==================================================
+
 def select_threshold(y_val, val_probabilities):
     """
-    Sélectionne le seuil qui maximise le F1-score
-    sur les données de validation uniquement.
+    Teste plusieurs seuils sur les données de validation.
 
-    En cas d'égalité, préfère le seuil le plus proche de 0.50.
+    Sélectionne le seuil ayant le meilleur F1-score.
+    En cas d'égalité, choisit celui le plus proche de 0.50.
     """
 
     thresholds = np.round(
@@ -86,11 +104,13 @@ def select_threshold(y_val, val_probabilities):
     results = []
 
     for threshold in thresholds:
+
         result = calculate_metrics(
             y_val,
             val_probabilities,
             threshold
         )
+
         results.append(result)
 
     best = max(
@@ -101,13 +121,194 @@ def select_threshold(y_val, val_probabilities):
         )
     )
 
-    return best
+    return best, results
 
+
+# ==================================================
+# 3. GENERATION DE L'IMAGE D'EVALUATION
+# ==================================================
+
+def save_evaluation_image(report, output_path):
+    """
+    Génère une image PNG comparant les performances
+    de Logistic Regression et Naive Bayes.
+
+    Les métriques affichées sont celles de Validation
+    au seuil sélectionné sur Validation.
+    """
+
+    models = {
+        "Logistic Regression": "logistic",
+        "Naive Bayes": "naive_bayes"
+    }
+
+    metrics = [
+        "Precision",
+        "Recall",
+        "F1-score",
+        "Brier Score"
+    ]
+
+    values = {}
+
+    for model_name, model_key in models.items():
+
+        result = report[model_key][
+            "validation_metrics_at_selected_threshold"
+        ]
+
+        values[model_name] = [
+            result["precision"],
+            result["recall"],
+            result["f1"],
+            result["brier"]
+        ]
+
+    # Création de la figure
+    fig, axes = plt.subplots(
+        1,
+        2,
+        figsize=(15, 6)
+    )
+
+    # --------------------------------------------------
+    # GRAPHIQUE DE COMPARAISON
+    # --------------------------------------------------
+
+    x = np.arange(len(metrics))
+    width = 0.35
+
+    axes[0].bar(
+        x - width / 2,
+        values["Logistic Regression"],
+        width,
+        label="Logistic Regression"
+    )
+
+    axes[0].bar(
+        x + width / 2,
+        values["Naive Bayes"],
+        width,
+        label="Naive Bayes"
+    )
+
+    axes[0].set_title(
+        "Model Performance Comparison"
+    )
+
+    axes[0].set_ylabel("Score")
+
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(
+        metrics,
+        rotation=15
+    )
+
+    axes[0].set_ylim(0, 1.1)
+
+    axes[0].legend()
+    axes[0].grid(
+        axis="y",
+        alpha=0.3
+    )
+
+    # Afficher les valeurs sur les barres
+    for container in axes[0].containers:
+        axes[0].bar_label(
+            container,
+            fmt="%.3f",
+            padding=3
+        )
+
+    # --------------------------------------------------
+    # TABLEAU RECAPITULATIF
+    # --------------------------------------------------
+
+    axes[1].axis("off")
+
+    table_data = []
+
+    for model_name, model_key in models.items():
+
+        result = report[model_key][
+            "validation_metrics_at_selected_threshold"
+        ]
+
+        threshold = report[model_key][
+            "threshold_selected_on_validation"
+        ]
+
+        table_data.append([
+            model_name,
+            f"{threshold:.2f}",
+            f'{result["precision"]:.3f}',
+            f'{result["recall"]:.3f}',
+            f'{result["f1"]:.3f}',
+            f'{result["brier"]:.3f}'
+        ])
+
+    table = axes[1].table(
+        cellText=table_data,
+        colLabels=[
+            "Model",
+            "Threshold",
+            "Precision",
+            "Recall",
+            "F1-score",
+            "Brier"
+        ],
+        loc="center",
+        cellLoc="center"
+    )
+
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+    table.scale(1.2, 2)
+
+    axes[1].set_title(
+        "Optimal Validation Thresholds",
+        pad=25
+    )
+
+    # --------------------------------------------------
+    # TITRE ET SAUVEGARDE
+    # --------------------------------------------------
+
+    fig.suptitle(
+        "Phish or Legit - Model Evaluation",
+        fontsize=16,
+        fontweight="bold"
+    )
+
+    plt.tight_layout()
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    plt.savefig(
+        output_path,
+        dpi=300,
+        bbox_inches="tight"
+    )
+
+    plt.close()
+
+    print(
+        f"\nEvaluation image saved: {output_path}"
+    )
+
+
+# ==================================================
+# 4. PROGRAMME PRINCIPAL
+# ==================================================
 
 def main():
 
     # --------------------------------------------------
-    # 1. Chargement du dataset
+    # ETAPE 1 : CHARGEMENT DU DATASET
     # --------------------------------------------------
 
     df = load_dataset()
@@ -116,7 +317,7 @@ def main():
     print("0 = légitime ; 1 = phishing")
 
     # --------------------------------------------------
-    # 2. Séparation : 70 % / 15 % / 15 %
+    # ETAPE 2 : SEPARATION TRAIN / VALIDATION / TEST
     # --------------------------------------------------
 
     X_train_all, X_test, y_train_all, y_test = (
@@ -129,10 +330,6 @@ def main():
         )
     )
 
-    # 15 % du dataset total pour la validation.
-    # Après avoir retiré 15 % pour le test, cela correspond
-    # à 0.15 / 0.85 de la partie restante.
-
     X_train, X_val, y_train, y_val = train_test_split(
         X_train_all,
         y_train_all,
@@ -141,13 +338,14 @@ def main():
         stratify=y_train_all,
     )
 
-    print("\nRépartition des données :")
+    print("\n===== REPARTITION DES DONNEES =====")
+
     print(f"Entraînement : {len(X_train)} messages")
     print(f"Validation   : {len(X_val)} messages")
     print(f"Test         : {len(X_test)} messages")
 
     # --------------------------------------------------
-    # 3. Configuration TF-IDF
+    # ETAPE 3 : CONFIGURATION TF-IDF
     # --------------------------------------------------
 
     tfidf_options = {
@@ -160,15 +358,17 @@ def main():
     }
 
     # --------------------------------------------------
-    # 4. Création des modèles
+    # ETAPE 4 : CREATION DES MODELES
     # --------------------------------------------------
 
     models = {
+
         "logistic": Pipeline([
             (
                 "tfidf",
                 TfidfVectorizer(**tfidf_options)
             ),
+
             (
                 "classifier",
                 LogisticRegression(
@@ -184,6 +384,7 @@ def main():
                 "tfidf",
                 TfidfVectorizer(**tfidf_options)
             ),
+
             (
                 "classifier",
                 MultinomialNB(alpha=0.3)
@@ -194,62 +395,73 @@ def main():
     report = {}
 
     # --------------------------------------------------
-    # 5. Entraînement et évaluation
+    # ETAPE 5 : ENTRAINEMENT ET EVALUATION
     # --------------------------------------------------
 
     for name, model in models.items():
 
-        print(f"\n{'=' * 50}")
-        print("Entraînement :", name)
+        print("\n" + "=" * 60)
+        print("ENTRAINEMENT :", name.upper())
+        print("=" * 60)
 
-        # Apprendre uniquement sur les données d'entraînement.
+        # Entraînement
         model.fit(X_train, y_train)
 
-        # Scores de phishing sur validation.
+        # ==============================================
+        # A. VALIDATION
+        # ==============================================
+
         val_probabilities = model.predict_proba(X_val)[:, 1]
 
-        # Choisir le seuil sur validation uniquement.
-        best = select_threshold(
+        best, validation_results = select_threshold(
             y_val,
             val_probabilities
         )
 
         selected_threshold = best["threshold"]
 
-        print(
-            "Seuil sélectionné sur validation :",
-            f"{selected_threshold:.2f}"
-        )
+        print("\n===== RESULTATS VALIDATION =====")
+
+        validation_df = pd.DataFrame(validation_results)
 
         print(
-            "F1 validation au seuil sélectionné :",
-            f"{best['f1']:.3f}"
+            validation_df[
+                ["threshold", "precision", "recall", "f1", "brier"]
+            ].round(3).to_string(index=False)
         )
 
-        # Le test est évalué après la sélection du seuil.
+        print("\n===== MEILLEUR SEUIL =====")
+
+        print(f"Seuil sélectionné : {selected_threshold:.2f}")
+        print(f"Precision : {best['precision']:.3f}")
+        print(f"Recall    : {best['recall']:.3f}")
+        print(f"F1-score  : {best['f1']:.3f}")
+        print(f"Brier     : {best['brier']:.3f}")
+
+        # ==============================================
+        # B. TEST
+        # ==============================================
+
+        # Le test ne sert pas à choisir le seuil.
         test_probabilities = model.predict_proba(X_test)[:, 1]
 
-        # Résultats au seuil classique de 0.50.
+        # Résultats avec seuil 0.50
         test_at_05 = calculate_metrics(
             y_test,
             test_probabilities,
             0.50
         )
 
-        # Résultats au seuil sélectionné sur validation.
+        # Résultats avec seuil choisi sur Validation
         test_at_selected = calculate_metrics(
             y_test,
             test_probabilities,
             selected_threshold
         )
 
-        # Matrices de confusion du jeu de test.
+        # Matrice de confusion au seuil 0.50
         test_predictions_05 = (
             test_probabilities >= 0.50
-        ).astype(int)
-
-        test_predictions_selected = (
-            test_probabilities >= selected_threshold
         ).astype(int)
 
         cm_at_05 = confusion_matrix(
@@ -258,31 +470,74 @@ def main():
             labels=[0, 1]
         )
 
+        # Matrice de confusion au seuil sélectionné
+        test_predictions_selected = (
+            test_probabilities >= selected_threshold
+        ).astype(int)
+
         cm_at_selected = confusion_matrix(
             y_test,
             test_predictions_selected,
             labels=[0, 1]
         )
 
+        # ==============================================
+        # C. AFFICHAGE DES RESULTATS DU TEST
+        # ==============================================
+
+        print("\n===== RESULTATS TEST : SEUIL 0.50 =====")
+
+        print(f"Precision : {test_at_05['precision']:.3f}")
+        print(f"Recall    : {test_at_05['recall']:.3f}")
+        print(f"F1-score  : {test_at_05['f1']:.3f}")
+        print(f"Brier     : {test_at_05['brier']:.3f}")
+
+        print("\nMatrice de confusion :")
+        print(cm_at_05)
+
+        print("\n===== RESULTATS TEST : SEUIL SELECTIONNE =====")
+
+        print(f"Seuil     : {selected_threshold:.2f}")
+        print(f"Precision : {test_at_selected['precision']:.3f}")
+        print(f"Recall    : {test_at_selected['recall']:.3f}")
+        print(f"F1-score  : {test_at_selected['f1']:.3f}")
+        print(f"Brier     : {test_at_selected['brier']:.3f}")
+
+        print("\nMatrice de confusion :")
+        print(cm_at_selected)
+
+        # ==============================================
+        # D. ENREGISTREMENT DES RESULTATS
+        # ==============================================
+
         report[name] = {
-            # Compatibilité avec l'ancien rapport.
+
+            # Métriques du Test au seuil 0.50
             "precision": test_at_05["precision"],
             "recall": test_at_05["recall"],
             "f1": test_at_05["f1"],
             "brier": test_at_05["brier"],
 
+            # Seuil choisi sur Validation
             "threshold_selected_on_validation": (
                 selected_threshold
             ),
 
+            # Métriques de Validation
+            "validation_metrics_all_thresholds": (
+                validation_results
+            ),
+
             "validation_metrics_at_selected_threshold": best,
 
+            # Métriques du Test
             "test_metrics_at_0_5": test_at_05,
 
             "test_metrics_at_selected_threshold": (
                 test_at_selected
             ),
 
+            # Matrices de confusion
             "test_confusion_matrix_at_0_5": (
                 cm_at_05.tolist()
             ),
@@ -292,17 +547,9 @@ def main():
             ),
         }
 
-        print("\nMétriques test au seuil 0.50 :")
-        print(test_at_05)
-
-        print("\nMétriques test au seuil sélectionné :")
-        print(test_at_selected)
-
     # --------------------------------------------------
-    # 6. Préparer quelques exemples du test
+    # ETAPE 6 : PREPARER LES EXEMPLES POUR STREAMLIT
     # --------------------------------------------------
-    # Ces exemples servent à la démonstration dans l'interface.
-    # Ils ne servent pas à calculer les métriques finales.
 
     logistic_probabilities = models[
         "logistic"
@@ -313,8 +560,6 @@ def main():
         "label": y_test.reset_index(drop=True),
     })
 
-    # Utilisation du seuil 0.50 pour identifier les catégories
-    # d'exemples de démonstration.
     test_df["pred"] = (
         logistic_probabilities >= 0.50
     ).astype(int)
@@ -336,6 +581,7 @@ def main():
         ]
 
         if not rows.empty:
+
             row = rows.iloc[0]
 
             examples.append({
@@ -345,7 +591,7 @@ def main():
                 "logistic_prediction": int(row["pred"]),
             })
 
-    # Compléter si certaines catégories sont absentes.
+    # Compléter si certaines catégories sont absentes
     for true_label, title in [
         (1, "Phishing — exemple test"),
         (0, "Légitime — exemple test"),
@@ -362,6 +608,7 @@ def main():
                 item["text"] == row["text"]
                 for item in examples
             ):
+
                 examples.append({
                     "example_name": (
                         f"{title} {len(examples) + 1}"
@@ -374,7 +621,7 @@ def main():
         if len(examples) >= 4:
             break
 
-    # Assurer des noms d'exemples uniques.
+    # Assurer des noms d'exemples uniques
     used_names = set()
 
     for example in examples:
@@ -383,22 +630,26 @@ def main():
         suffix = 2
 
         while example["example_name"] in used_names:
+
             example["example_name"] = (
                 f"{base_name} ({suffix})"
             )
+
             suffix += 1
 
         used_names.add(example["example_name"])
 
     # --------------------------------------------------
-    # 7. Sauvegarder les modèles et les résultats
+    # ETAPE 7 : SAUVEGARDER LES MODELES ET RESULTATS
     # --------------------------------------------------
 
+    # Sauvegarder les modèles
     joblib.dump(
         models,
         ART / "models.joblib"
     )
 
+    # Sauvegarder les métriques en JSON
     (ART / "metrics.json").write_text(
         json.dumps(
             report,
@@ -408,15 +659,31 @@ def main():
         encoding="utf-8"
     )
 
+    # Générer l'image de comparaison
+    save_evaluation_image(
+        report,
+        ART / "model_evaluation.png"
+    )
+
+    # Sauvegarder les exemples de test
     pd.DataFrame(examples).to_csv(
         ART / "test_examples.csv",
         index=False,
         encoding="utf-8"
     )
 
-    print("\nModèles enregistrés dans :", ART)
-    print("Fichier métriques :", ART / "metrics.json")
-    print("Fichier exemples :", ART / "test_examples.csv")
+    # --------------------------------------------------
+    # FIN
+    # --------------------------------------------------
+
+    print("\n" + "=" * 60)
+    print("SAUVEGARDE TERMINEE")
+    print("=" * 60)
+
+    print("\nModèles enregistrés :", ART / "models.joblib")
+    print("Métriques enregistrées :", ART / "metrics.json")
+    print("Exemples enregistrés :", ART / "test_examples.csv")
+    print("Image enregistrée :", ART / "model_evaluation.png")
 
 
 if __name__ == "__main__":
